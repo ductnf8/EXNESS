@@ -390,28 +390,45 @@ def init_db() -> None:
 def upsert_candles(symbol: str, timeframe: str, candles: List[Dict[str, Any]]) -> None:
     if not candles:
         return
+    rows = [
+        (
+            symbol,
+            timeframe,
+            int(c["time"]),
+            float(c["open"]),
+            float(c["high"]),
+            float(c["low"]),
+            float(c["close"]),
+            float(c.get("volume", 0.0)),
+        )
+        for c in candles
+    ]
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.executemany(
-            """
-            INSERT OR REPLACE INTO candles (symbol, timeframe, timestamp, open, high, low, close, volume)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                (
-                    symbol,
-                    timeframe,
-                    int(c["time"]),
-                    float(c["open"]),
-                    float(c["high"]),
-                    float(c["low"]),
-                    float(c["close"]),
-                    float(c.get("volume", 0.0)),
+        if USE_TURSO:
+            # Multi-row INSERT for fast single-roundtrip sync to Turso Cloud
+            batch_size = 200
+            row_ph = "(?, ?, ?, ?, ?, ?, ?, ?)"
+            for i in range(0, len(rows), batch_size):
+                chunk = rows[i : i + batch_size]
+                sql = (
+                    "INSERT OR REPLACE INTO candles "
+                    "(symbol, timeframe, timestamp, open, high, low, close, volume) VALUES "
+                    + ", ".join([row_ph] * len(chunk))
                 )
-                for c in candles
-            ],
-        )
+                flat: List[Any] = []
+                for r in chunk:
+                    flat.extend(r)
+                cur.execute(sql, flat)
+        else:
+            cur.executemany(
+                """
+                INSERT OR REPLACE INTO candles (symbol, timeframe, timestamp, open, high, low, close, volume)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
         conn.commit()
     finally:
         conn.close()
