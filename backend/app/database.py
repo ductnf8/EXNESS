@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -62,7 +63,28 @@ class _LibSQLCursor:
         return self
 
     def executemany(self, sql: str, seq_of_params: Any) -> "_LibSQLCursor":
-        self._cur.executemany(sql, [tuple(p) for p in seq_of_params])
+        rows = [tuple(p) for p in seq_of_params]
+        if not rows:
+            return self
+        # Automatically rewrite INSERT ... VALUES (?, ?, ...) into fast multi-row batches
+        m = re.match(
+            r"^\s*(INSERT(?:\s+OR\s+\w+)?\s+INTO\s+.+?\s+VALUES\s*)(\(\s*\?(?:\s*,\s*\?)*\s*\))\s*;?\s*$",
+            sql,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if m and len(rows) > 1:
+            prefix, row_ph = m.group(1), m.group(2)
+            num_cols = max(1, len(rows[0]))
+            batch_size = max(1, min(200, 1800 // num_cols))
+            for i in range(0, len(rows), batch_size):
+                chunk = rows[i : i + batch_size]
+                batch_sql = prefix + ", ".join([row_ph] * len(chunk))
+                flat: List[Any] = []
+                for r in chunk:
+                    flat.extend(r)
+                self._cur.execute(batch_sql, tuple(flat))
+            return self
+        self._cur.executemany(sql, rows)
         return self
 
     def executescript(self, sql: str) -> "_LibSQLCursor":
