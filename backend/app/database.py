@@ -1,11 +1,200 @@
+import os
 import sqlite3
+import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "market.db"
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+DB_PATH = BASE_DIR / "data" / "market.db"
+TURSO_REPLICA_PATH = BASE_DIR / "data" / "market_turso.db"
+
+TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL", "").strip()
+TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip()
+
+try:
+    import libsql  # type: ignore
+    LIBSQL_AVAILABLE = True
+except Exception:
+    libsql = None
+    LIBSQL_AVAILABLE = False
+
+USE_TURSO = bool(TURSO_DATABASE_URL and TURSO_AUTH_TOKEN and LIBSQL_AVAILABLE)
+
+_turso_lock = threading.RLock()
+_turso_raw_conn: Any = None
+_turso_last_sync: float = 0.0
+_turso_last_error: str = ""
 
 
-def get_connection() -> sqlite3.Connection:
+class CompatRow(dict):
+    """Row object compatible with sqlite3.Row: supports row['col'], row[0], dict(row), row.keys()."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, columns: Sequence[str], values: Sequence[Any]) -> None:
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class _LibSQLCursor:
+    def __init__(self, raw_cursor: Any) -> None:
+        self._cur = raw_cursor
+
+    def _cols(self) -> List[str]:
+        desc = self._cur.description
+        return [d[0] for d in desc] if desc else []
+
+    def execute(self, sql: str, params: Any = None) -> "_LibSQLCursor":
+        if params is None:
+            self._cur.execute(sql)
+        else:
+            self._cur.execute(sql, tuple(params))
+        return self
+
+    def executemany(self, sql: str, seq_of_params: Any) -> "_LibSQLCursor":
+        self._cur.executemany(sql, [tuple(p) for p in seq_of_params])
+        return self
+
+    def executescript(self, sql: str) -> "_LibSQLCursor":
+        self._cur.executescript(sql)
+        return self
+
+    def fetchone(self) -> Optional[CompatRow]:
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        return CompatRow(self._cols(), row)
+
+    def fetchall(self) -> List[CompatRow]:
+        rows = self._cur.fetchall()
+        if not rows:
+            return []
+        cols = self._cols()
+        return [CompatRow(cols, r) for r in rows]
+
+    def fetchmany(self, size: int = 1) -> List[CompatRow]:
+        rows = self._cur.fetchmany(size)
+        if not rows:
+            return []
+        cols = self._cols()
+        return [CompatRow(cols, r) for r in rows]
+
+    @property
+    def lastrowid(self) -> int:
+        return self._cur.lastrowid
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
+    @property
+    def description(self) -> Any:
+        return self._cur.description
+
+    def close(self) -> None:
+        try:
+            self._cur.close()
+        except Exception:
+            pass
+
+
+class _LibSQLConnection:
+    """Thread-safe wrapper around a shared libsql embedded-replica connection."""
+
+    def __init__(self, raw_conn: Any, lock: threading.RLock) -> None:
+        self._conn = raw_conn
+        self._lock = lock
+        self._released = False
+
+    def cursor(self) -> _LibSQLCursor:
+        return _LibSQLCursor(self._conn.cursor())
+
+    def execute(self, sql: str, params: Any = None) -> _LibSQLCursor:
+        cur = self.cursor()
+        return cur.execute(sql, params)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        try:
+            self._conn.rollback()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if not self._released:
+            self._released = True
+            self._lock.release()
+
+
+def _get_turso_raw_conn() -> Any:
+    global _turso_raw_conn, _turso_last_sync, _turso_last_error
+    if _turso_raw_conn is None:
+        TURSO_REPLICA_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _turso_raw_conn = libsql.connect(
+            str(TURSO_REPLICA_PATH),
+            sync_url=TURSO_DATABASE_URL,
+            auth_token=TURSO_AUTH_TOKEN,
+        )
+        try:
+            _turso_raw_conn.sync()
+            _turso_last_sync = time.time()
+            _turso_last_error = ""
+            print(f"[DB] Connected to Turso Cloud SQLite ({TURSO_DATABASE_URL})")
+        except Exception as exc:
+            _turso_last_error = str(exc)
+            print(f"[DB] Turso initial sync warning: {exc}")
+    return _turso_raw_conn
+
+
+def sync_turso() -> bool:
+    """Pull/sync latest changes from Turso Cloud into the local embedded replica."""
+    global _turso_last_sync, _turso_last_error
+    if not USE_TURSO:
+        return False
+    with _turso_lock:
+        try:
+            raw = _get_turso_raw_conn()
+            raw.sync()
+            _turso_last_sync = time.time()
+            _turso_last_error = ""
+            return True
+        except Exception as exc:
+            _turso_last_error = str(exc)
+            print(f"[DB] Turso sync error: {exc}")
+            return False
+
+
+def get_db_status() -> Dict[str, Any]:
+    return {
+        "mode": "TURSO_CLOUD" if USE_TURSO else "LOCAL_SQLITE",
+        "turso_url": TURSO_DATABASE_URL if USE_TURSO else "",
+        "last_sync": int(_turso_last_sync) if _turso_last_sync else 0,
+        "last_error": _turso_last_error,
+    }
+
+
+def get_connection() -> Any:
+    if USE_TURSO:
+        _turso_lock.acquire()
+        try:
+            raw = _get_turso_raw_conn()
+            return _LibSQLConnection(raw, _turso_lock)
+        except Exception:
+            _turso_lock.release()
+            raise
+
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -191,7 +380,7 @@ def init_db() -> None:
         ):
             try:
                 cur.execute(alter_sql)
-            except sqlite3.OperationalError:
+            except Exception:
                 pass
         conn.commit()
     finally:

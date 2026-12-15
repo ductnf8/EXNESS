@@ -14,7 +14,7 @@ from app.bot_db import (
     update_bot_config,
 )
 from app.config import SUPPORTED_TIMEFRAMES, SYMBOL_MAP
-from app.database import create_bookmark, delete_bookmark, init_db, list_bookmarks
+from app.database import USE_TURSO, create_bookmark, delete_bookmark, init_db, list_bookmarks, sync_turso
 from app.services.ai_analyst import ai_analyst
 from app.services.bot_engine import bot_engine
 from app.services.market_data import market_service
@@ -80,12 +80,24 @@ async def lifespan(app: FastAPI):
     poller_task = asyncio.create_task(price_poller_loop())
     news_task = asyncio.create_task(news_poller_loop())
     bot_task = asyncio.create_task(bot_engine_loop())
+    turso_task = asyncio.create_task(turso_sync_loop()) if USE_TURSO else None
     try:
         yield
     finally:
         poller_task.cancel()
         news_task.cancel()
         bot_task.cancel()
+        if turso_task:
+            turso_task.cancel()
+
+
+async def turso_sync_loop() -> None:
+    while True:
+        await asyncio.sleep(15)
+        try:
+            await asyncio.to_thread(sync_turso)
+        except Exception as exc:
+            print(f"[TursoSync] Error: {exc}")
 
 
 async def bot_engine_loop() -> None:
