@@ -1425,7 +1425,7 @@ class BotEngineService:
     async def get_dashboard_overview(self) -> Dict[str, Any]:
         bots = list_bots()
         open_trades = list_trades(status="OPEN", limit=50)
-        closed_trades = list_trades(status="CLOSED", limit=200)
+        closed_trades = list_trades(status="CLOSED", limit=1000)
         vn_hour = _current_vn_hour()
 
         # Enrich open trades with real Exness MT5 profit when available
@@ -1603,7 +1603,7 @@ class BotEngineService:
             },
             "bots": enriched_bots,
             "open_trades": real_open,
-            "closed_trades": real_closed_list[:200],
+            "closed_trades": real_closed_list[:500],
             "shadow_open_trades": shadow_open,
             "shadow_closed_trades": shadow_closed_list[:500],
             "logs": list_bot_logs(limit=60),
