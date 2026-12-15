@@ -160,23 +160,46 @@ class _LibSQLConnection:
             self._lock.release()
 
 
+def _cleanup_turso_replica_files() -> None:
+    """Remove stale local embedded-replica cache files so libsql can re-sync cleanly from cloud."""
+    for suffix in ("", "-wal", "-shm", "-info", "-journal"):
+        p = Path(f"{TURSO_REPLICA_PATH}{suffix}")
+        try:
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
+
+
 def _get_turso_raw_conn() -> Any:
     global _turso_raw_conn, _turso_last_sync, _turso_last_error
     if _turso_raw_conn is None:
         TURSO_REPLICA_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _turso_raw_conn = libsql.connect(
-            str(TURSO_REPLICA_PATH),
-            sync_url=TURSO_DATABASE_URL,
-            auth_token=TURSO_AUTH_TOKEN,
-        )
-        try:
-            _turso_raw_conn.sync()
-            _turso_last_sync = time.time()
-            _turso_last_error = ""
-            print(f"[DB] Connected to Turso Cloud SQLite ({TURSO_DATABASE_URL})")
-        except Exception as exc:
-            _turso_last_error = str(exc)
-            print(f"[DB] Turso initial sync warning: {exc}")
+        for attempt in range(2):
+            try:
+                conn = libsql.connect(
+                    str(TURSO_REPLICA_PATH),
+                    sync_url=TURSO_DATABASE_URL,
+                    auth_token=TURSO_AUTH_TOKEN,
+                )
+                conn.sync()
+                _turso_raw_conn = conn
+                _turso_last_sync = time.time()
+                _turso_last_error = ""
+                print(f"[DB] Connected to Turso Cloud SQLite ({TURSO_DATABASE_URL})")
+                break
+            except Exception as exc:
+                _turso_last_error = str(exc)
+                print(f"[DB] Turso connect/sync error (attempt {attempt + 1}): {exc}")
+                try:
+                    conn.close()  # type: ignore[possibly-undefined]
+                except Exception:
+                    pass
+                if attempt == 0:
+                    print("[DB] Rebuilding stale local Turso replica cache from cloud...")
+                    _cleanup_turso_replica_files()
+                else:
+                    raise
     return _turso_raw_conn
 
 
