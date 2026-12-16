@@ -4,6 +4,7 @@
     - Chong Windows tu dong Sleep (SetThreadExecutionState).
     - Tu dong ghi nho Wi-Fi hien tai; neu mat mang se tu ep ket noi lai Wi-Fi khi modem mo lai.
     - Khi mang vua phuc hoi (tu MAT -> CO LAI), tu dong restart Backend de lam sach ket noi Turso/WebSocket.
+    - Tu dong kiem tra GitHub moi 5 phut: co commit moi se tu git pull, cai thu vien neu can va restart Backend.
     - Tu dong canh giu Backend (8000) + Frontend (5173), bi vang/treo se tu bat lai.
 #>
 
@@ -11,6 +12,7 @@ $root = $PSScriptRoot
 $backendPath = Join-Path $root "backend"
 $frontendPath = Join-Path $root "frontend"
 $uvicornExe = Join-Path $backendPath "venv\Scripts\uvicorn.exe"
+$pipExe = Join-Path $backendPath "venv\Scripts\pip.exe"
 
 if (-not (Test-Path $uvicornExe)) {
     Write-Host "Chua thay Python venv. Hay chay .\setup.ps1 truoc!" -ForegroundColor Red
@@ -82,17 +84,73 @@ function Start-BackendProc {
 
 function Start-FrontendProc {
     Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Khoi dong Frontend (port 5173)..." -ForegroundColor Cyan
+    Get-CimInstance Win32_Process | Where-Object {
+        $_.CommandLine -match 'vite.*--port 5173'
+    } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 1
     Start-Process powershell `
         -ArgumentList "-NoExit", "-Command", "Set-Location '$frontendPath'; npm run dev" `
         -WindowStyle Minimized | Out-Null
 }
 
+function Invoke-GitAutoUpdate {
+    try {
+        Push-Location $root
+        $env:GIT_TERMINAL_PROMPT = "0"
+        git fetch origin main --quiet 2>$null
+        if ($LASTEXITCODE -ne 0) { return }
+
+        $localSha = (git rev-parse HEAD 2>$null).Trim()
+        $remoteSha = (git rev-parse origin/main 2>$null).Trim()
+        if (-not $localSha -or -not $remoteSha -or $localSha -eq $remoteSha) {
+            return
+        }
+
+        $changedFiles = git diff --name-only "$localSha..$remoteSha" 2>$null
+        Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Phat hien code moi tren GitHub! Dang tu dong git pull..." -ForegroundColor Magenta
+        git pull --ff-only origin main
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Khong the fast-forward git pull (co thay doi cuc bo)." -ForegroundColor Red
+            return
+        }
+
+        $changedText = ($changedFiles -join "`n")
+        if ($changedText -match 'backend/requirements\.txt') {
+            Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Cap nhat thu vien Python (requirements.txt)..." -ForegroundColor Yellow
+            & $pipExe install -r (Join-Path $backendPath "requirements.txt") --quiet
+        }
+        if ($changedText -match 'frontend/package\.json') {
+            Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Cap nhat thu vien Frontend (npm install)..." -ForegroundColor Yellow
+            Push-Location $frontendPath
+            npm install --silent
+            Pop-Location
+        }
+        if ($changedText -match 'backend/') {
+            Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Khoi dong lai Backend de ap dung code moi..." -ForegroundColor Green
+            Start-BackendProc
+            Start-Sleep -Seconds 10
+        }
+        if ($changedText -match 'frontend/vite\.config\.ts|frontend/package\.json') {
+            Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Khoi dong lai Frontend de ap dung cau hinh moi..." -ForegroundColor Green
+            Start-FrontendProc
+            Start-Sleep -Seconds 4
+        }
+        Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Da cap nhat code moi nhat thanh cong ($($remoteSha.Substring(0,7)))!" -ForegroundColor Green
+    } catch {
+        Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Loi kiem tra GitHub: $_" -ForegroundColor DarkYellow
+    } finally {
+        Pop-Location
+    }
+}
+
 $savedWifi = Get-CurrentWifiProfile
 
 # Show LAN / Tailscale URLs for remote viewing from Lap 1 or phone
-Write-Host "==========================================================" -ForegroundColor Green
-Write-Host " EXNESS 24/7 WATCHDOG (CHONG SLEEP + TU KET NOI LAI WIFI)" -ForegroundColor Green
-Write-Host "==========================================================" -ForegroundColor Green
+Write-Host "=================================================================" -ForegroundColor Green
+Write-Host " EXNESS 24/7 WATCHDOG (ANTI-SLEEP + AUTO-WIFI + AUTO-GIT-PULL)" -ForegroundColor Green
+Write-Host "=================================================================" -ForegroundColor Green
 if ($savedWifi) {
     Write-Host "Wi-Fi da ghi nho: $savedWifi" -ForegroundColor Yellow
 }
@@ -119,9 +177,12 @@ if (-not (Test-HttpOk "http://127.0.0.1:5173")) {
 $beFailCount = 0
 $feFailCount = 0
 $wasOffline = $false
+$cycleCount = 0
 
 try {
     while ($true) {
+        $cycleCount++
+
         # Re-assert anti-sleep every cycle
         [PowerKeepAwake]::SetThreadExecutionState(
             [PowerKeepAwake]::ES_CONTINUOUS -bor [PowerKeepAwake]::ES_SYSTEM_REQUIRED
@@ -144,8 +205,12 @@ try {
             $beFailCount = 0
             Start-Sleep -Seconds 15
         } else {
-            # Remember Wi-Fi profile if user switched Wi-Fi later
             if (-not $savedWifi) { $savedWifi = Get-CurrentWifiProfile }
+        }
+
+        # Every 5 minutes (~5 cycles), check GitHub for new commits and auto-pull
+        if ($cycleCount % 5 -eq 0) {
+            Invoke-GitAutoUpdate
         }
 
         $beOk = Test-HttpOk "http://127.0.0.1:8000/docs"
