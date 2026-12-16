@@ -1,3 +1,4 @@
+import gc
 import os
 import re
 import sqlite3
@@ -160,25 +161,35 @@ class _LibSQLConnection:
             self._lock.release()
 
 
-def _cleanup_turso_replica_files() -> None:
-    """Remove stale local embedded-replica cache files so libsql can re-sync cleanly from cloud."""
+def _cleanup_turso_replica_files(target: Path) -> bool:
+    """Remove local embedded-replica cache files. Returns True if main db file is gone."""
     for suffix in ("", "-wal", "-shm", "-info", "-journal"):
-        p = Path(f"{TURSO_REPLICA_PATH}{suffix}")
+        p = Path(f"{target}{suffix}")
         try:
             if p.exists():
                 p.unlink()
         except Exception:
             pass
+    return not target.exists()
 
 
 def _get_turso_raw_conn() -> Any:
     global _turso_raw_conn, _turso_last_sync, _turso_last_error
     if _turso_raw_conn is None:
         TURSO_REPLICA_PATH.parent.mkdir(parents=True, exist_ok=True)
+        # Clean up any leftover rotated replica files from previous runs
+        for old in TURSO_REPLICA_PATH.parent.glob("market_turso_*.db*"):
+            try:
+                old.unlink()
+            except Exception:
+                pass
+
+        active_path = TURSO_REPLICA_PATH
         for attempt in range(2):
+            conn: Any = None
             try:
                 conn = libsql.connect(
-                    str(TURSO_REPLICA_PATH),
+                    str(active_path),
                     sync_url=TURSO_DATABASE_URL,
                     auth_token=TURSO_AUTH_TOKEN,
                 )
@@ -192,12 +203,17 @@ def _get_turso_raw_conn() -> Any:
                 _turso_last_error = str(exc)
                 print(f"[DB] Turso connect/sync error (attempt {attempt + 1}): {exc}")
                 try:
-                    conn.close()  # type: ignore[possibly-undefined]
+                    if conn is not None:
+                        conn.close()
                 except Exception:
                     pass
+                conn = None
+                gc.collect()
                 if attempt == 0:
                     print("[DB] Rebuilding stale local Turso replica cache from cloud...")
-                    _cleanup_turso_replica_files()
+                    if not _cleanup_turso_replica_files(active_path):
+                        # Windows may keep the handle open briefly; use a fresh replica path
+                        active_path = TURSO_REPLICA_PATH.parent / f"market_turso_{int(time.time())}.db"
                 else:
                     raise
     return _turso_raw_conn
