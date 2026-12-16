@@ -1,8 +1,10 @@
 import asyncio
+import os
 import time
 from contextlib import asynccontextmanager
 from typing import List, Optional, Set
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -81,6 +83,8 @@ async def lifespan(app: FastAPI):
     news_task = asyncio.create_task(news_poller_loop())
     bot_task = asyncio.create_task(bot_engine_loop())
     turso_task = asyncio.create_task(turso_sync_loop()) if USE_TURSO else None
+    hc_url = os.getenv("HEALTHCHECK_PING_URL", "").strip()
+    hc_task = asyncio.create_task(healthcheck_ping_loop(hc_url)) if hc_url else None
     try:
         yield
     finally:
@@ -89,6 +93,19 @@ async def lifespan(app: FastAPI):
         bot_task.cancel()
         if turso_task:
             turso_task.cancel()
+        if hc_task:
+            hc_task.cancel()
+
+
+async def healthcheck_ping_loop(ping_url: str) -> None:
+    """Ping external dead-man's switch (e.g. Healthchecks.io) every 3 minutes."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        while True:
+            try:
+                await client.get(ping_url)
+            except Exception as exc:
+                print(f"[Healthcheck] Ping error: {exc}")
+            await asyncio.sleep(180)
 
 
 async def turso_sync_loop() -> None:
