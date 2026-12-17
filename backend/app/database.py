@@ -57,11 +57,15 @@ class _LibSQLCursor:
         return [d[0] for d in desc] if desc else []
 
     def execute(self, sql: str, params: Any = None) -> "_LibSQLCursor":
-        if params is None:
-            self._cur.execute(sql)
-        else:
-            self._cur.execute(sql, tuple(params))
-        return self
+        try:
+            if params is None:
+                self._cur.execute(sql)
+            else:
+                self._cur.execute(sql, tuple(params))
+            return self
+        except Exception:
+            _reset_turso_conn()
+            raise
 
     def executemany(self, sql: str, seq_of_params: Any) -> "_LibSQLCursor":
         rows = [tuple(p) for p in seq_of_params]
@@ -219,6 +223,18 @@ def _get_turso_raw_conn() -> Any:
     return _turso_raw_conn
 
 
+def _reset_turso_conn() -> None:
+    """Close and discard a broken shared libsql connection so the next call reconnects cleanly."""
+    global _turso_raw_conn
+    if _turso_raw_conn is not None:
+        try:
+            _turso_raw_conn.close()
+        except Exception:
+            pass
+        _turso_raw_conn = None
+        gc.collect()
+
+
 def sync_turso() -> bool:
     """Pull/sync latest changes from Turso Cloud into the local embedded replica."""
     global _turso_last_sync, _turso_last_error
@@ -233,7 +249,8 @@ def sync_turso() -> bool:
             return True
         except Exception as exc:
             _turso_last_error = str(exc)
-            print(f"[DB] Turso sync error: {exc}")
+            print(f"[DB] Turso sync error (resetting connection): {exc}")
+            _reset_turso_conn()
             return False
 
 
