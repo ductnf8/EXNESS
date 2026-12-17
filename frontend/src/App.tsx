@@ -66,6 +66,7 @@ export default function App() {
   const [chartError, setChartError] = useState<string | null>(null);
 
   const [overview, setOverview] = useState<BotsOverviewResponse | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [liveEquitySeries, setLiveEquitySeries] = useState<{ time: string; balance: number }[]>([]);
 
   // Focused bot overlay on chart (null = clean chart)
@@ -82,12 +83,19 @@ export default function App() {
     fetchBotsOverview()
       .then((ov) => {
         setOverview(ov);
+        setOverviewError(null);
         setFocusedTradeId((prevId) => {
           if (!prevId) return null;
           return ov.open_trades.some((t) => t.id === prevId) ? prevId : null;
         });
       })
-      .catch(() => {});
+      .catch((err) => {
+        setOverviewError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Không kết nối được Backend (port 8000) hoặc lỗi đồng bộ dữ liệu.'
+        );
+      });
   }, []);
 
   useEffect(() => {
@@ -590,6 +598,7 @@ export default function App() {
           element={
             <PerformanceDashboard
               overview={liveOverview}
+              overviewError={overviewError}
               tickers={tickers}
               liveEquitySeries={liveEquitySeries}
               onRefresh={syncBots}

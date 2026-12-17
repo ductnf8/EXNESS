@@ -165,7 +165,7 @@ Write-Host "Giu cua so nay mo (co the thu nho). Nhan Ctrl+C de dung." -Foregroun
 Write-Host ""
 
 # Initial launch if not already up
-if (-not (Test-HttpOk "http://127.0.0.1:8000/docs")) {
+if (-not (Test-HttpOk "http://127.0.0.1:8000/api/bots/overview")) {
     Start-BackendProc
     Start-Sleep -Seconds 10
 }
@@ -213,7 +213,7 @@ try {
             Invoke-GitAutoUpdate
         }
 
-        $beOk = Test-HttpOk "http://127.0.0.1:8000/docs"
+        $beOk = Test-HttpOk "http://127.0.0.1:8000/api/bots/overview"
         $feOk = Test-HttpOk "http://127.0.0.1:5173"
 
         if ($beOk) {

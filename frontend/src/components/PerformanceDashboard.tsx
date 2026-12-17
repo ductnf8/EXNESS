@@ -36,6 +36,7 @@ import {
 
 interface PerformanceDashboardProps {
   overview: BotsOverviewResponse | null;
+  overviewError?: string | null;
   tickers: Ticker[];
   liveEquitySeries: { time: string; balance: number }[];
   onRefresh: () => void;
@@ -104,6 +105,7 @@ function getVnDateParts(unixSec: number) {
 
 export const PerformanceDashboard: React.FC<PerformanceDashboardProps> = ({
   overview,
+  overviewError,
   tickers,
   liveEquitySeries,
   onRefresh,
@@ -265,8 +267,28 @@ export const PerformanceDashboard: React.FC<PerformanceDashboardProps> = ({
 
   if (!overview) {
     return (
-      <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
-        Đang tải dữ liệu Dashboard...
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+        {overviewError ? (
+          <div className="max-w-md rounded-xl border border-red-500/30 bg-red-500/10 p-5 space-y-3">
+            <div className="text-sm font-semibold text-terminal-down">
+              Không tải được dữ liệu Dashboard
+            </div>
+            <div className="text-xs text-slate-300 leading-relaxed">
+              {overviewError}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Hệ thống vẫn tự động thử kết nối lại mỗi vài giây.
+            </div>
+            <button
+              onClick={onRefresh}
+              className="px-4 py-1.5 rounded-lg bg-terminal-accent text-black text-xs font-semibold hover:brightness-110 transition"
+            >
+              Thử lại ngay
+            </button>
+          </div>
+        ) : (
+          <div className="text-xs text-slate-500">Đang tải dữ liệu Dashboard...</div>
+        )}
       </div>
     );
   }
