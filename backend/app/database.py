@@ -63,8 +63,12 @@ class _LibSQLCursor:
             else:
                 self._cur.execute(sql, tuple(params))
             return self
-        except Exception:
-            _reset_turso_conn()
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "duplicate column" not in msg and any(
+                k in msg for k in ("locked", "wal_insert", "unexpected eof", "connection closed", "timeout")
+            ):
+                _reset_turso_conn()
             raise
 
     def executemany(self, sql: str, seq_of_params: Any) -> "_LibSQLCursor":
@@ -151,7 +155,8 @@ class _LibSQLConnection:
         return cur.execute(sql, params)
 
     def commit(self) -> None:
-        self._conn.commit()
+        if self._conn is _turso_raw_conn:
+            self._conn.commit()
 
     def rollback(self) -> None:
         try:
