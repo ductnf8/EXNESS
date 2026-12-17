@@ -25,7 +25,14 @@ except Exception:
     libsql = None
     LIBSQL_AVAILABLE = False
 
-USE_TURSO = bool(TURSO_DATABASE_URL and TURSO_AUTH_TOKEN and LIBSQL_AVAILABLE)
+# NOTE: libsql embedded replica on Windows can corrupt local WAL during concurrent writes.
+# Default to fast, rock-solid LOCAL_SQLITE unless TURSO_EMBEDDED_REPLICA=1 is explicitly enabled.
+USE_TURSO = bool(
+    os.getenv("TURSO_EMBEDDED_REPLICA", "0").strip() == "1"
+    and TURSO_DATABASE_URL
+    and TURSO_AUTH_TOKEN
+    and LIBSQL_AVAILABLE
+)
 
 _turso_lock = threading.RLock()
 _turso_raw_conn: Any = None
